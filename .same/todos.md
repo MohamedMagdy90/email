@@ -22,7 +22,7 @@ backend deps reinstalled, API `setsid nohup bun --watch src/index.ts` (log /tmp/
       db 58 · ld 45 · tg 73 · tg-results 48 · n2b 34 · ai-search 21 · finder 37 · quota 42 · push 49 · engine 121 = 710/710;
       both tsc; vite build. Screens: `.same/shots-tmp/spend-{ok2,out}-*.png` (demo API :3998 via `.same-test/spend-demo-seed.ts`
       [out], FRONTEND_DIST=/tmp/demo-dist), 0 page errors, 0 px overflow at 390.
-- [ ] USER: OK to push? First boot on Railway rewrites the remaining copy of leads already in Instantly (signatures/names).
+- [x] USER OK'd the push. First boot on Railway rewrites the remaining copy of leads already in Instantly (signatures/names).
 - [ ] After push: Dashboard -> Services -> Check now (reads No2Bounce's balance after the top-up).
 
 # Why 0 replies + too few leads (read-only analysis of production, 2026-12-01)
