@@ -9,6 +9,8 @@ import type { Funnel } from "../lib/v2/campaigns";
 import { dashboardApi, type DashCampaign, type DashSegment, type Dashboard as Data, type Kpi, type KpiKey, type LoopStatus, type NeedsYou, type Range, type TrendDay } from "../lib/v2/dashboard";
 import { CampaignFilter, refreshCampaignList, setCampaignFilter, useCampaignFilter, useCampaignList } from "./shared/CampaignFilter";
 import { Empty, StatusChip, errMsg, goTab, openCampaign, openLeads, openSegment, plural } from "./campaigns/parts";
+import { ServicesCard } from "./shared/Services";
+import { focusService } from "../lib/v2/health";
 
 const RANGE_KEY = "dnaDashRange";
 const RANGES: Range[] = [7, 30, 90];
@@ -27,6 +29,7 @@ const dayLabel = (day: string, month: "short" | "long" = "short") => new Date(`$
 const delay = (ms: number) => ({ "--d": `${ms}ms` }) as CSSProperties;
 
 function runAction(a: NonNullable<NeedsYou["action"]>) {
+  if (a.service) return focusService(a.service);
   if (a.campaignId) return openCampaign(a.campaignId);
   if (a.leadsView) return openLeads(a.leadsView);
   goTab(a.tab);
@@ -236,6 +239,9 @@ export default function Dashboard() {
             </section>
           )}
           <div className={cn("grid content-start gap-4", noCampaigns ? "lg:col-span-12 lg:grid-cols-2" : "lg:col-span-5")}>
+            <section className="db-card db-in" style={delay(250)}>
+              <ServicesCard onChanged={reload} />
+            </section>
             <section className="db-card db-in" style={delay(260)}>
               <CapacityCard d={data} />
             </section>

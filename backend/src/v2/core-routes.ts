@@ -18,6 +18,7 @@ import {
 } from "./agent-settings";
 import { buildSamplePrompt, readSample, SAMPLE_PROSPECT, SAMPLE_INBOUND, type SampleKind } from "./agent-preview";
 import { listEvents } from "./events";
+import { clearHealthCache, resetService, type ServiceId } from "./health/service";
 
 function mask(v: string): string {
   if (!v) return "";
@@ -73,6 +74,16 @@ const FIELD_TO_SETTING: Record<string, string> = {
   aiDailyBudget: "ai_daily_budget",
 };
 
+// Which service's health record a key belongs to.
+const KEY_SERVICES: Record<string, ServiceId[]> = {
+  geminiKey: ["gemini", "gemini_search"],
+  groqKey: ["groq"],
+  openrouterKey: ["openrouter"],
+  instantlyKey: ["instantly"],
+  no2bounceKey: ["no2bounce"],
+  anymailKey: ["anymail"],
+};
+
 export function register(app: Hono) {
   app.get("/api/v2/status", async (c) => {
     const view = await integrationsView();
@@ -87,6 +98,7 @@ export function register(app: Hono) {
 
   app.put("/api/v2/integrations", async (c) => {
     const b = await c.req.json().catch(() => ({}));
+    const changed: ServiceId[] = [];
     for (const [field, key] of Object.entries(FIELD_TO_SETTING)) {
       if (!(field in b)) continue;
       let v = String(b[field] ?? "").trim();
@@ -96,8 +108,12 @@ export function register(app: Hono) {
         if (!(n > 0) || n > 1_000_000) return c.json({ error: "The monthly credit cap must be a whole number above 0" }, 400);
         v = String(n);
       }
+      if (KEY_SERVICES[field] && ((await getSetting(key)) || "") !== v) changed.push(...KEY_SERVICES[field]);
       await setSetting(key, v);
     }
+    // A new key starts with a clean record: the old key's errors say nothing about it.
+    if (changed.length) await resetService([...new Set(changed)]);
+    if ("anymailMonthlyCap" in b) clearHealthCache();
     return c.json(await integrationsView());
   });
 

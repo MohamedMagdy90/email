@@ -116,6 +116,21 @@ async function askFinder(state: ContactState, run: () => Promise<FinderOutcome>)
 
 const FINDER_HINT = "Anymail Finder (Agent → Connections) or web search (a Gemini key with billing on) would let the agent look";
 
+// Shared addresses that reach management, best first; ones that never do are left out.
+const SHARED_BEST = ["ceo", "gm", "md", "owner", "management", "manager", "director", "info", "sales", "contact", "enquiries", "enquiry", "inquiry", "inquiries", "office", "admin", "hello", "mail"];
+const SHARED_NEVER = /^(hr|jobs?|careers?|recruit\w*|cv|resumes?|no-?reply|donotreply|support|help|helpdesk|service|webmaster|abuse|privacy|legal|press|media|marketing|newsletter|billing|accounts?|invoices?|payments?|purchas\w*|procurement|tenders?|security|it)$/i;
+
+/** The shared address most likely to reach the owner or manager, or null. */
+export function bestSharedAddress(emails: string[]): string | null {
+  const roles = emails.filter((e) => isRole(e) && !SHARED_NEVER.test(e.split("@")[0]));
+  if (!roles.length) return null;
+  const rank = (e: string) => {
+    const i = SHARED_BEST.indexOf(e.split("@")[0].toLowerCase());
+    return i < 0 ? 99 : i;
+  };
+  return [...roles].sort((a, b) => rank(a) - rank(b))[0];
+}
+
 async function findContactInner(company: Row, research: ResearchJson, titles: string[], opts: ContactOpts, state: ContactState): Promise<ContactResult> {
   const domain = String(company.domain);
   let person = pickPerson(research.people, titles, opts.allowPerson);
@@ -194,8 +209,8 @@ async function findContactInner(company: Row, research: ResearchJson, titles: st
       return { ok: true, reason: `${who} at ${found.email} (name pattern)${finderNote}`, person: p, email: found.email, emailSource: "pattern", emailStatus: found.status };
     }
     if (opts.allowRole) {
-      const role = domainEmails.find((e) => isRole(e));
-      if (role) return { ok: true, reason: `Couldn't work out ${person.name}'s address, using ${role} (role addresses are allowed)`, person: p, email: role, emailSource: "role", emailStatus: "unknown" };
+      const role = bestSharedAddress(domainEmails);
+      if (role) return { ok: true, reason: `Couldn't work out ${person.name}'s address, using ${role} (shared addresses are allowed here)`, person: p, email: role, emailSource: "role", emailStatus: "unknown" };
     }
     // Anymail Finder couldn't be asked (cap, credits): wait and ask again rather than drop them.
     if (state.finderUnavailable) {
@@ -204,8 +219,8 @@ async function findContactInner(company: Row, research: ResearchJson, titles: st
     return { ok: false, reason: `Found ${person.name}${person.title ? ` (${person.title})` : ""}, but no working address for them at ${domain}.${finderNote}`.replace(/\.\./g, ".") };
   }
   if (opts.allowRole) {
-    const role = domainEmails.find((e) => isRole(e));
-    if (role) return { ok: true, reason: `No named decision maker, using ${role} (role addresses are allowed)`, email: role, emailSource: "role", emailStatus: "unknown" };
+    const role = bestSharedAddress(domainEmails);
+    if (role) return { ok: true, reason: `No named decision maker${finderNote ? ` (${finderNote.trim().replace(/\.$/, "")})` : ""}, using ${role}: a small firm's shared inbox usually reaches the owner`, email: role, emailSource: "role", emailStatus: "unknown" };
   }
   const base = research.people.length ? "None of the people on the site has a decision-maker title." : "No people named on the site.";
   if (state.finderUnavailable) {

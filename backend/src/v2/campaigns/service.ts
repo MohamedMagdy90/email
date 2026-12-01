@@ -16,7 +16,7 @@ import { researchCompany, researchIsFresh } from "./research";
 import { findContact } from "./contact";
 import { scoreProspect, verifyProspect } from "./qualify";
 import { writableWithoutAi, writeEmails, WriterRejected } from "./writer";
-import { campaignCountry, instantlyPayload, pushApproved, queuedToday, repairInstantlyDelays, sendableMailboxes, setInstantlyRunning, syncCampaign } from "./sender";
+import { campaignCountry, instantlyPayload, pushApproved, queuedToday, repairInstantlyDelays, repairSignatures, sendableMailboxes, setInstantlyRunning, syncCampaign } from "./sender";
 import { ensureSequenceTables, sequenceFor } from "../sequences/store";
 import { discoveryOrder, getRules } from "../targeting/learning";
 import {
@@ -30,7 +30,7 @@ import {
   type EffectiveTargeting,
   type TargetMarket,
 } from "../targeting/market";
-import { checkCompany, personAllowed, type SkipRule } from "../targeting/check";
+import { checkCompany, isSmallCompany, personAllowed, type SkipRule } from "../targeting/check";
 import { INDUSTRY_BY_ID } from "../targeting/taxonomy";
 import {
   CampaignError,
@@ -231,6 +231,14 @@ export async function campaignDetail(id: string) {
   };
   const working = !!c.working_at && Date.now() - Date.parse(String(c.working_at)) < LOCK_STALE_MS;
   const market = marketOf(c);
+  // A service that's out (credits, key, outage) holds this campaign up too.
+  let serviceBlockers: string[] = [];
+  try {
+    const { healthView } = await import("../health/service");
+    serviceBlockers = (await healthView()).problems.filter((p) => p.tone === "bad").map((p) => `${p.title}. ${p.body}`);
+  } catch {
+    serviceBlockers = [];
+  }
   return {
     ...summary(c, funnel, segs.filter((s) => Number(s.enabled) === 1).length),
     offer,
@@ -238,7 +246,7 @@ export async function campaignDetail(id: string) {
     market,
     segmentList: segs.map((s) => segmentView(s, market)),
     readiness: r,
-    blockers: blockersFor(c, settings, offer, segs, funnel, r, agent.sending.allowUnverifiedGuesses),
+    blockers: [...serviceBlockers, ...blockersFor(c, settings, offer, segs, funnel, r, agent.sending.allowUnverifiedGuesses)],
     today,
     working,
     reviewCount: funnel.written,
@@ -1029,7 +1037,10 @@ export async function runPass(id: string, opts: { budgetMs?: number; manual?: bo
       }
       return e;
     };
-    const roleOk = (eff: EffectiveTargeting) => (eff.roleAddresses === "inherit" ? agent.sending.allowRoleAddresses : eff.roleAddresses === "allow");
+    // Shared addresses (info@, sales@): "small" = only where a small firm names nobody,
+    // since at that size the owner usually reads the shared inbox.
+    const roleOk = (eff: EffectiveTargeting, co?: Row | null) =>
+      eff.roleAddresses === "inherit" ? agent.sending.allowRoleAddresses : eff.roleAddresses === "allow" || (eff.roleAddresses === "small" && !!co && isSmallCompany(co));
 
     // Finish before you start: leads already in the pipeline move on first
     // (contact, verify, score, write), then research, then new searches. In the
@@ -1067,11 +1078,11 @@ export async function runPass(id: string, opts: { budgetMs?: number; manual?: bo
         const allowPerson = (title: string) => personAllowed(title, eff);
         let r;
         try {
-          r = await findContact(co, researchJson(co.research_json), titles, { canSearch, aiOk, allowRole: roleOk(eff), allowPerson, finder: finderOn });
+          r = await findContact(co, researchJson(co.research_json), titles, { canSearch, aiOk, allowRole: roleOk(eff, co), allowPerson, finder: finderOn });
         } catch (e) {
           if (!isAiStop(e)) throw e;
           stopAi(e);
-          r = await findContact(co, researchJson(co.research_json), titles, { canSearch: false, aiOk: false, allowRole: roleOk(eff), allowPerson, finder: finderOn });
+          r = await findContact(co, researchJson(co.research_json), titles, { canSearch: false, aiOk: false, allowRole: roleOk(eff, co), allowPerson, finder: finderOn });
         }
         if (r.searchFailed && canSearch) {
           canSearch = false;
@@ -1115,13 +1126,14 @@ export async function runPass(id: string, opts: { budgetMs?: number; manual?: bo
       if (!timeLeft()) break;
       try {
         // A directory that reached the contact step before it was recognised: no email for it.
-        const site = notCompanySite(p, (await q(`SELECT domain, research_json FROM companies WHERE id = ?`, [p.company_id]))[0]);
+        const coRow = (await q(`SELECT * FROM companies WHERE id = ?`, [p.company_id]))[0];
+        const site = notCompanySite(p, coRow);
         if (site) {
           await skipProspect(p, site);
           notCompanies++;
           continue;
         }
-        const v = await verifyProspect(p, { ...agent.sending, allowRoleAddresses: roleOk(effFor(p.segment_id)) });
+        const v = await verifyProspect(p, { ...agent.sending, allowRoleAddresses: roleOk(effFor(p.segment_id), coRow) });
         if (v.verdict === "ok") {
           await setStage(p, "verified", v.reason, { verify_json: JSON.stringify(v.result), email_status: v.result.status, catch_all: v.catchAll ? 1 : 0, attempts: 0, last_error: null, next_action_at: null });
           res.verified++;
@@ -1345,7 +1357,11 @@ export function startCampaignWorker() {
   setTimeout(() => {
     repairInstantlyDelays()
       .then((r) => (r.fixed || r.errors.length) && console.log(`[campaigns] follow-up timing fixed in ${r.fixed} Instantly campaign(s)${r.errors.length ? `; ${r.errors.length} failed: ${r.errors[0]}` : ""}`))
-      .catch((e) => console.error(`[campaigns] repairing follow-up timing: ${String(e?.message || e)}`));
+      .catch((e) => console.error(`[campaigns] repairing follow-up timing: ${String(e?.message || e)}`))
+      // Then: Instantly signs every email in the sending mailbox's name (leads first, template after).
+      .then(() => repairSignatures())
+      .then((r) => r && (r.fixed || r.errors.length) && console.log(`[campaigns] signatures: ${r.fixed} campaign(s) moved, ${r.leads} lead(s) updated${r.errors.length ? `; ${r.errors[0]}` : ""}`))
+      .catch((e) => console.error(`[campaigns] signatures: ${String(e?.message || e)}`));
   }, 10_000);
   console.log("[campaigns] worker started (every 60s)");
 }

@@ -93,7 +93,7 @@ export const DEFAULT_CAMPAIGN_SETTINGS: CampaignSettings = {
   language: "auto",
   sendWindow: { from: "09:00", to: "17:00" },
   excludeDomains: [],
-  researchPerDay: 60,
+  researchPerDay: 150,
   minFitScore: null,
 };
 

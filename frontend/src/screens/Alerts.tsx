@@ -37,6 +37,11 @@ const KINDS: { id: keyof PushPrefs; title: string; body: string }[] = [
     title: "Replies waiting for your approval",
     body: "The agent wrote an answer and holds it for you to send.",
   },
+  {
+    id: "services",
+    title: "Services that stop working",
+    body: "Out of credits, a rejected API key or an outage that holds up leads or sending (No2Bounce, Anymail Finder, Instantly, the AI), and again when it's fixed.",
+  },
 ];
 
 const STATUS_CHIP: Record<string, { label: string; cls: string }> = {

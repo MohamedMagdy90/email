@@ -1,3 +1,41 @@
+# Service health + credit spend + review fixes (2026-12-01) — BUILT, TESTED, NOT PUSHED (USER to confirm)
+Env: snapshot restore again -> DB parked in `.same/corrupt-db-backup-27/`, .git re-cloned (origin main = f18fb68),
+backend deps reinstalled, API `setsid nohup bun --watch src/index.ts` (log /tmp/api.log), web `bun run dev` (/tmp/web.log).
+- [x] `v2/health/` (service + module): every outside service, recorded by the real calls (llm, instantly, verify, finder,
+      free search); classify credits/key/plan/quota/rate/down; credits/key/plan/quota block at once, outages after 5 fails /
+      30 min; impact counts (held leads); releaseHolds on recovery + 15-min canary; probes every 30 min; alerts (push kind
+      "services") on new blocking problem + "works again"; Dashboard Needs-you + campaign blockers; GET/POST check/retry.
+- [x] Frontend: `lib/v2/health.ts` shared store (60 s poll), `screens/shared/Services.tsx` (ServicesCard on the Dashboard,
+      ServiceProblemBar on every other tab, ServiceStatusLine under keys in Agent), sv-* CSS.
+- [x] CREDIT SPEND (this session): ServiceView.spend for No2Bounce + Anymail — today / 7 days / month, 14 daily bars,
+      lastAt, active (< 15 min) = "Spending credits now", perDay, daysLeft. Exact from service_usage, floor from the work
+      itself (email_verifications source no2bounce / finder_cache found credits; Anymail month from finder_usage), max per day.
+      "Running low" also when the balance lasts <= 3 days at the 7-day pace (message says the pace). SpendStrip in each paid row.
+- [x] FIX (this session): after a top-up the first working call cleared the outage but kept "0 credits left" -> a false
+      "running low" until the next 30-min probe. Now a stored zero is dropped on a real success and the balance re-read at once.
+- [x] Review fixes in the same change set: signature.ts (greeting names, AI sign-off stripped, Instantly signs with
+      {{sendingAccountName}}; repairSignatures() rewrites live Instantly leads FIRST then the template, once per campaign,
+      runs on worker start), writer checks (ZATCA/VAT per country, proof fit, vague subjects, filler), scoring prompt
+      (10-500 staff, big/state < 45), size "prefer" one band away −5, roleAddresses "small", confirmed info@ ok,
+      researchPerDay 60 -> 150, ICP defaults without 500+ / funding signals, own-engine queue signs per mailbox.
+- [x] Tests: health 88/88 (test used non-existent domains -> MX check stopped before No2Bounce; fixed) · cp 48 · sq 46 ·
+      db 58 · ld 45 · tg 73 · tg-results 48 · n2b 34 · ai-search 21 · finder 37 · quota 42 · push 49 · engine 121 = 710/710;
+      both tsc; vite build. Screens: `.same/shots-tmp/spend-{ok2,out}-*.png` (demo API :3998 via `.same-test/spend-demo-seed.ts`
+      [out], FRONTEND_DIST=/tmp/demo-dist), 0 page errors, 0 px overflow at 390.
+- [ ] USER: OK to push? First boot on Railway rewrites the remaining copy of leads already in Instantly (signatures/names).
+- [ ] After push: Dashboard -> Services -> Check now (reads No2Bounce's balance after the top-up).
+
+# Why 0 replies + too few leads (read-only analysis of production, 2026-12-01)
+687 found -> 44 emailed (6%): no decision maker 236 (34%) · fit < 60 167 (24%, ALL with the -10 "must" penalty, ~120 "too big
+for the 1-50 band") · waiting on No2Bounce (no credit) 76 · off target 61 · directories 58. Research cap 60/day, used up within
+~1 h after 00:00Z -> ~4 written/day (8,4,5,2,4) vs 44/day capacity. 4 of 5 segments exhausted (last has 6 searches left);
+"(copy)" segment duplicates the original. Anymail = 39 of 44 addresses (cap ~9-10/day; billing-failed emails 12-22 Nov).
+Replies: 44 people, 26 got email 1 in the last 3 days, only 15 had a follow-up. Emailed = mostly big firms (NAQEL, Bahri, BAFCO,
+SOHAR Port, QDC, Takween, PIC); 20/44 logistics; fit 60-75 only. Copy: 10/44 lowercase names, 25/132 no signature, ZATCA to 10/19
+non-Saudi, Ministry of Endowments as proof x7, vague subjects. Deliverability unknown: getdnaerp.com registered 2026-11-02,
+30/44 recipients on M365 / gateways, no seeds, bounce 3/44.
+- [ ] USER: top up No2Bounce · decide: rebuild segments (SME/mid factories KSA, size = prefer, drop funding signals + 500+ +
+      copy) · allow info@ for < 50 staff · research cap 60 -> 150-200 · writer fixes · placement seeds / 2nd domain
 # Gemini over quota + stuck pipeline (2026-11-21) — live campaign "Factories/Manufacturing", started 11:54Z
 Live login in backend/.env (not committed; USER to rotate the password). Read-only check found: Gemini 0 OK / 24 failed today, every call
 429 "exceeded your current quota" -> each research call waited on 2 Gemini tries + 8 s, then Groq; discovery + research
@@ -43,6 +81,11 @@ USER chose: replies handed to you · interested · drafts waiting for approval. 
 - [x] push-test 49/49 (payload decrypted with http_ece, VAPID verified, real Inbox flow, burst, gone devices);
       all suites 620/620; REAL round trip through Mozilla's push service (WebSocket client) delivered + decrypted;
       headless Chromium: worker registered, manifest found, Off -> On, iPhone steps, both themes, 390 px, 0 errors.
+- [x] PUSHED f18fb68 (fast-forward from b713490, 18 files; staged tree built + booted in /tmp/stage, byte-identical).
+      Railway easygoing-kindness 11:19:05Z, email 11:19:08Z. Live: sw.js / manifest.json / icons 200, bundle
+      index-MRy6tRyO.js has the dialog, GET /api/v2/push (signed in) returns production's own VAPID key; a real
+      round trip production -> Mozilla push -> decrypted OK (test device removed again).
+- [ ] USER: delete the OLD Outreach icon from the iPhone Home Screen first (iOS keeps the manifest from install time).
 - [ ] USER: on iPhone open the app in Safari -> Share -> Add to Home Screen -> open Outreach, sign in -> bell -> Turn on.
       (iOS 16.4+; the Home Screen app has its own sign-in.) Desktop/Android: bell -> Turn on, then Send a test.
 # Megaphone logo (2026-11-26) — PUSHED b713490, live

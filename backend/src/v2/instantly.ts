@@ -4,6 +4,7 @@
 // Hobby (which blocks outbound SMTP).
 import { getSetting } from "../db";
 import { sleep } from "./events";
+import { noteError, noteOk } from "./health/service";
 
 const BASE = "https://api.instantly.ai";
 
@@ -50,8 +51,12 @@ export async function instantlyCall<T = any>(
   path: string,
   opts: { body?: any; query?: Record<string, any>; key?: string } = {}
 ): Promise<T> {
-  const key = opts.key || (await getInstantlyKey());
+  const saved = await getInstantlyKey();
+  const key = opts.key || saved;
   if (!key) throw new InstantlyError("Instantly is not connected — add your API key in Agent → Integrations.", 0);
+  // Health: only calls made with the saved key say anything about the service
+  // in use (a key being tested before it's saved doesn't count).
+  const tracked = key === saved;
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(opts.query || {})) {
     if (v == null || v === "") continue;
@@ -76,6 +81,7 @@ export async function instantlyCall<T = any>(
         await sleep(1500 * (attempt + 1));
         continue;
       }
+      if (tracked) noteError("instantly", { status: 0, message: `Instantly network error: ${String(e?.message || e)}`, kind: "down" });
       throw new InstantlyError(`Instantly network error: ${String(e?.message || e)}`, 0);
     }
     const text = await res.text();
@@ -95,10 +101,17 @@ export async function instantlyCall<T = any>(
     }
     if (!res.ok) {
       const msg = (data && (data.message || data.error)) || res.statusText || "request failed";
+      // Key, billing/plan, rate limit or outage = the service. 400/404/409/422 =
+      // this one request (a lead that's gone, a bad field): not a service problem.
+      if (tracked && (res.status === 401 || res.status === 402 || res.status === 403 || res.status === 429 || res.status >= 500)) {
+        noteError("instantly", { status: res.status, message: `${res.status}: ${typeof msg === "string" ? msg : JSON.stringify(msg)}`.slice(0, 300) });
+      }
       throw new InstantlyError(`Instantly ${method} ${path} → ${res.status}: ${msg}`, res.status, data);
     }
+    if (tracked) noteOk("instantly");
     return data as T;
   }
+  if (tracked) noteError("instantly", { status: 0, message: `Instantly ${method} ${path} failed after retries`, kind: "down" });
   throw new InstantlyError(`Instantly ${method} ${path} failed after retries`, 0);
 }
 
@@ -360,6 +373,9 @@ export async function listCampaignLeads(campaignId: string, startingAfter?: stri
 }
 
 /** 1 Interested · 2 Meeting booked · 3 Meeting completed · 4 Won · 0 OOO · -1 Not interested · -2 Wrong person · -3 Lost */
+/** PATCH /api/v2/leads/{id}: update a lead already in a campaign (e.g. its copy in custom_variables). */
+export const patchLead = (id: string, patch: { custom_variables?: Record<string, string | number | boolean | null>; first_name?: string }) =>
+  instantlyCall<any>("PATCH", `/api/v2/leads/${encodeURIComponent(id)}`, { body: patch });
 export const updateInterest = (leadEmail: string, value: number | null, campaignId?: string) =>
   instantlyCall("POST", "/api/v2/leads/update-interest-status", {
     body: { lead_email: leadEmail, interest_value: value, campaign_id: campaignId },

@@ -12,6 +12,8 @@ import { ensureEngineSchema } from "./engine/schema";
 import * as core from "./core-routes";
 
 const FEATURE_MODULES = [
+  // First: every other module reports to it.
+  "./health/module",
   "./mailboxes/module",
   "./inbox/module",
   "./campaigns/module",

@@ -53,7 +53,7 @@ const CUSTOMER_DEFAULTS: SegmentInput[] = [
     description: "Contractors and service firms running projects, purchasing and payroll.",
     industryIds: ["contracting", "mep_fm"],
     countries: ["Saudi Arabia", "United Arab Emirates", "Qatar"],
-    sizeBands: ["51-200", "201-500", "500+"],
+    sizeBands: ["11-50", "51-200", "201-500"],
     titlesOverride: true,
     titles: ["CFO", "Finance Director", "General Manager", "Projects Director"],
     fitScore: 66,
@@ -166,6 +166,12 @@ export async function proposeSegments(input: {
         `Size bands: ${SIZE_BANDS.join(", ")}.`,
         "",
         `Propose ${count} segments, each narrow enough to search for, with the decision-maker titles to contact in priority order.`,
+        // The first live campaign got a "500+ enterprise" segment (fit 90) and "startups with a
+        // recent funding round" for Saudi factories: the first never replies, the second can't be found.
+        input.kind === "partner"
+          ? ""
+          : "Who actually buys from a cold email: owners and managers of companies with about 10-500 staff that run real operations (stock, production, distribution, projects, several branches). Never propose 500+ staff, listed groups, state-owned or government-linked companies: they buy through tenders and already run SAP or Oracle. Prefer 2-3 adjacent size bands (e.g. 11-50 and 51-200) over a single one.",
+        "Signals: only words a company's own website would really say (a product, a certification, \"branches in\", \"factory\", \"warehouse\"). Never signals like \"recent funding round\", \"looking to scale\" or \"searching for an ERP\": Gulf company sites never say that, so every lead would be marked down. Leave signals empty when unsure.",
         'Return JSON: {"segments":[{"name": string, "description": string, "industryIds": string[], "countries": string[], "cities": {"<country>": string[]}, "sizeBands": string[], "minBranches": number|null, "titles": string[], "signals": {"must": string[], "mustNot": string[]}, "fitScore": number 0-100, "why": string (1-2 sentences)}]}',
       ]
         .filter(Boolean)

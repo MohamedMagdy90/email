@@ -12,6 +12,7 @@ import { sequenceFor } from "../sequences/store";
 import { syncCampaignDaily } from "../dashboard/daily";
 import { applyLearning } from "../targeting/learning";
 import { stepsFromSettings, type SequenceStep } from "../sequences/model";
+import { SIG_MARKER, SIG_VERSION, cleanCopy, displayFirstName, instantlyBody, senderNames } from "./signature";
 import type { CampaignSettings, CampaignStatsT, ProspectEmails, Row } from "./types";
 
 export async function sendableMailboxes(): Promise<{ email: string; dailyLimit: number }[]> {
@@ -48,13 +49,104 @@ function scheduleFor(settings: CampaignSettings, country: string | null): inst.C
  * i carries step i+1's delayDays, and the last step carries 0. Until 2026-11-26 the first
  * step was sent with delay 0, so Instantly sent follow-up 1 minutes after the first email.
  */
-export function instantlySteps(seq: SequenceStep[]): inst.CreateCampaignInput["sequences"][0]["steps"] {
+export function instantlySteps(seq: SequenceStep[], signature: SignatureAgent | null = null): inst.CreateCampaignInput["sequences"][0]["steps"] {
   return seq.map((s, i) => {
     const next = seq[i + 1];
     const delay = next ? Math.max(1, Math.round(Number(next.delayDays) || 3)) : 0;
     const subject = i === 0 ? "{{subject_1}}" : s.newThread ? `{{subject_${i + 1}}}` : "";
-    return { type: "email", delay, delay_unit: "days", variants: [{ subject, body: `{{body_${i + 1}}}` }] };
+    // With `signature`: the copy, then the SENDING mailbox's name (Instantly fills
+    // {{sendingAccountName}}) and the company, so the name always matches the From.
+    return { type: "email", delay, delay_unit: "days", variants: [{ subject, body: instantlyBody(i, signature) }] };
   }) as inst.CreateCampaignInput["sequences"][0]["steps"];
+}
+
+type SignatureAgent = { companyName: string; website: string };
+
+/** Does this campaign's Instantly template add the signature (so the copy must not carry one)? */
+export const hasSignatureTemplate = (c: Row) => Number(parseJson<any>(c.stats_json, {})?.[SIG_MARKER]) >= SIG_VERSION;
+
+/** The signature for a campaign's Instantly template, or null while its leads still carry their own. */
+export async function signatureFor(c: Row): Promise<SignatureAgent | null> {
+  if (!hasSignatureTemplate(c)) return null;
+  const a = await getAgentSettings();
+  return { companyName: a.companyName, website: a.website };
+}
+
+async function markSignature(campaignId: string) {
+  const row = (await q(`SELECT stats_json FROM campaigns WHERE id = ?`, [campaignId]))[0];
+  const stats = parseJson<any>(row?.stats_json, {}) || {};
+  stats[SIG_MARKER] = SIG_VERSION;
+  await q(`UPDATE campaigns SET stats_json = ? WHERE id = ?`, [JSON.stringify(stats), campaignId]);
+}
+
+/** Lead custom variables for a set of steps. */
+function copyVars(steps: { subject: string; body: string }[], seq: SequenceStep[]): Record<string, string> {
+  const vars: Record<string, string> = { subject_1: steps[0].subject, body_1: html(steps[0].body) };
+  for (let i = 1; i < seq.length && i < steps.length; i++) {
+    vars[`body_${i + 1}`] = html(steps[i].body);
+    if (seq[i].newThread) vars[`subject_${i + 1}`] = steps[i].subject || "";
+  }
+  return vars;
+}
+
+/**
+ * Move an Instantly campaign to signatures added by Instantly in the sending
+ * mailbox's name. In order, so nobody gets two signatures or none:
+ *   1. every lead still in the sequence gets its copy back WITHOUT the AI's
+ *      sign-off (and with a properly capitalised greeting)
+ *   2. only when all of them were updated, the step template gains the signature
+ * A lead that couldn't be updated leaves the template as it was; it's retried.
+ */
+export async function repairSignatures(only?: string): Promise<{ fixed: number; leads: number; errors: string[] }> {
+  const errors: string[] = [];
+  let fixed = 0;
+  let leadsDone = 0;
+  if (!(await inst.instantlyConfigured())) return { fixed, leads: 0, errors };
+  const agent = await getAgentSettings();
+  const names = await senderNames(agent);
+  const rows = await q(`SELECT id, name, instantly_campaign_id, stats_json FROM campaigns WHERE instantly_campaign_id IS NOT NULL${only ? " AND id = ?" : ""}`, only ? [only] : []);
+  for (const c of rows) {
+    if (hasSignatureTemplate(c)) continue;
+    try {
+      const seq = (await sequenceFor(String(c.id))).steps;
+      const leads = await q(
+        `SELECT id, instantly_lead_id, email_json, full_name, first_name, last_step FROM prospects
+          WHERE campaign_id = ? AND instantly_lead_id IS NOT NULL AND stage IN ('queued','sent') AND email_json IS NOT NULL`,
+        [c.id]
+      );
+      let failed = 0;
+      for (const p of leads) {
+        const emails = parseJson<ProspectEmails | null>(p.email_json, null);
+        if (!emails?.steps?.length) continue;
+        const first = displayFirstName(p.full_name, p.first_name);
+        const steps = emails.steps.map((s) => ({ ...s, body: cleanCopy(s.body, { names, companyNames: [agent.companyName], first }) }));
+        try {
+          // Every remaining step goes back to Instantly; sent steps are history, harmless to update.
+          await inst.patchLead(String(p.instantly_lead_id), { custom_variables: copyVars(steps, seq), ...(first ? { first_name: first } : {}) });
+          await q(`UPDATE prospects SET email_json = ?, updated_at = ? WHERE id = ?`, [JSON.stringify({ ...emails, steps }), nowIso(), p.id]);
+          leadsDone++;
+        } catch (e: any) {
+          failed++;
+          if (errors.length < 3) errors.push(`${c.name}: lead ${p.id}: ${String(e?.message || e).slice(0, 160)}`);
+        }
+      }
+      if (failed) {
+        await logEvent("send", `Couldn't update ${failed} lead(s) in Instantly to the new signature yet; the old signatures stay until they're all updated (tried again later).`, { level: "warn", campaignId: String(c.id) });
+        continue;
+      }
+      await inst.patchCampaign(String(c.instantly_campaign_id), { sequences: [{ steps: instantlySteps(seq, { companyName: agent.companyName, website: agent.website }) }] });
+      await markSignature(String(c.id));
+      fixed++;
+      await logEvent(
+        "send",
+        `Emails in "${c.name}" are now signed by the mailbox that sends them (Instantly's sender name) with "${agent.companyName}" under it. ${leads.length ? `${leads.length} lead(s) already in Instantly were updated: their remaining emails lost the AI's sign-off, so nobody gets two signatures.` : ""}`.trim(),
+        { level: "success", campaignId: String(c.id) }
+      );
+    } catch (e: any) {
+      errors.push(`${c.name}: ${String(e?.message || e).slice(0, 200)}`);
+    }
+  }
+  return { fixed, leads: leadsDone, errors };
 }
 
 /** Marker in stats_json: the Instantly campaign's sequence has the corrected delays. */
@@ -75,7 +167,7 @@ export async function repairInstantlyDelays(only?: string): Promise<{ fixed: num
     if (stats[DELAYS_FIXED]) continue;
     try {
       const seq = await sequenceFor(String(c.id));
-      const steps = instantlySteps(seq.steps);
+      const steps = instantlySteps(seq.steps, await signatureFor(c));
       await inst.patchCampaign(String(c.instantly_campaign_id), { sequences: [{ steps }] });
       const fresh = parseJson<any>((await q(`SELECT stats_json FROM campaigns WHERE id = ?`, [c.id]))[0]?.stats_json, {}) || {};
       fresh[DELAYS_FIXED] = nowIso();
@@ -90,8 +182,15 @@ export async function repairInstantlyDelays(only?: string): Promise<{ fixed: num
   return { fixed, errors };
 }
 
-export function instantlyPayload(c: Row, settings: CampaignSettings, country: string | null, mailboxes: { email: string; dailyLimit: number }[], seq?: SequenceStep[]): inst.CreateCampaignInput {
-  const steps = instantlySteps(seq?.length ? seq : stepsFromSettings(settings.followUps, settings.followUpDelays));
+export function instantlyPayload(
+  c: Row,
+  settings: CampaignSettings,
+  country: string | null,
+  mailboxes: { email: string; dailyLimit: number }[],
+  seq?: SequenceStep[],
+  signature: SignatureAgent | null = null
+): inst.CreateCampaignInput {
+  const steps = instantlySteps(seq?.length ? seq : stepsFromSettings(settings.followUps, settings.followUpDelays), signature);
   return {
     name: `${c.name} · DNA`,
     campaign_schedule: { schedules: [scheduleFor(settings, country)] },
@@ -145,10 +244,14 @@ export async function ensureInstantlyCampaign(c: Row, settings: CampaignSettings
     return String(c.instantly_campaign_id);
   }
   const seq = await sequenceFor(String(c.id));
-  const created = await inst.createCampaign(instantlyPayload(c, settings, await campaignCountry(c.id), mailboxes, seq.steps));
+  const agent = await getAgentSettings();
+  // New campaigns are signed by Instantly in the sending mailbox's name from the start.
+  const created = await inst.createCampaign(instantlyPayload(c, settings, await campaignCountry(c.id), mailboxes, seq.steps, { companyName: agent.companyName, website: agent.website }));
   await q(`UPDATE campaigns SET instantly_campaign_id = ?, instantly_status = ?, updated_at = ? WHERE id = ?`, [created.id, created.status ?? 0, nowIso(), c.id]);
   await saveMailboxSet(c.id, emails);
   await markDelaysFixed(c.id); // created with the corrected step delays
+  await markSignature(c.id);
+  c.stats_json = (await q(`SELECT stats_json FROM campaigns WHERE id = ?`, [c.id]))[0]?.stats_json;
   await logEvent("send", `Created the Instantly campaign "${c.name} · DNA" with ${emails.length} sending mailbox(es).`, { campaignId: c.id });
   c.instantly_campaign_id = created.id;
   // Instantly creates campaigns as drafts; ours is already running.
@@ -197,7 +300,16 @@ export async function pushApproved(c: Row, settings: CampaignSettings): Promise<
     return { queued: 0, notes: [msg] };
   }
 
-  const policy = (await getAgentSettings()).sending;
+  // The template must sign before new copy (which carries no sign-off) goes in:
+  // move the campaign over first, and hold the leads if that didn't work.
+  if (!hasSignatureTemplate(c)) {
+    const r = await repairSignatures(String(c.id));
+    c.stats_json = (await q(`SELECT stats_json FROM campaigns WHERE id = ?`, [c.id]))[0]?.stats_json;
+    if (!hasSignatureTemplate(c)) return { queued: 0, notes: [`Approved emails wait until Instantly signs them in the sending mailbox's name: ${r.errors[0] || "the update didn't go through yet"}.`] };
+  }
+  const agentNow = await getAgentSettings();
+  const policy = agentNow.sending;
+  const names = await senderNames(agentNow);
   const seq = (await sequenceFor(String(c.id))).steps;
   const todayCatchAll = Number((await q(`SELECT CAST(count(*) AS INTEGER) AS n FROM prospects WHERE campaign_id = ? AND queued_at >= ? AND catch_all = 1`, [c.id, `${todayUtc()}T00:00:00.000Z`]))[0]?.n) || 0;
   const todayAll = await queuedToday(c.id);
@@ -235,16 +347,18 @@ export async function pushApproved(c: Row, settings: CampaignSettings): Promise<
       ]);
       continue;
     }
-    const vars: Record<string, string> = { subject_1: emails.steps[0].subject, body_1: html(emails.steps[0].body) };
-    for (let i = 1; i < seq.length; i++) {
-      vars[`body_${i + 1}`] = html(emails.steps[i].body);
-      if (seq[i].newThread) vars[`subject_${i + 1}`] = emails.steps[i].subject || "";
+    // Instantly adds the signature: copy written before that (with the AI's own sign-off) is cleaned.
+    const first = displayFirstName(p.full_name, p.first_name);
+    const clean = emails.steps.map((s) => ({ subject: s.subject, body: cleanCopy(s.body, { names, companyNames: [agentNow.companyName], first }) }));
+    if (clean.some((s, i) => s.body !== emails.steps[i].body)) {
+      await q(`UPDATE prospects SET email_json = ? WHERE id = ?`, [JSON.stringify({ ...emails, steps: emails.steps.map((s, i) => ({ ...s, body: clean[i].body })) }), p.id]);
     }
+    const vars = copyVars(clean, seq);
     batch.push({
       p,
       lead: {
         email: String(p.email),
-        first_name: p.first_name || undefined,
+        first_name: first || p.first_name || undefined,
         last_name: p.last_name || undefined,
         company_name: p.co_name || p.co_domain || undefined,
         job_title: p.title || undefined,

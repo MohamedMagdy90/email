@@ -10,6 +10,7 @@ import { emptyFunnel, STAGES, type Funnel, type Row } from "../campaigns/types";
 import { pauseCampaign, readiness, startCampaign } from "../campaigns/service";
 import { ensureDailyTable } from "./daily";
 import { evaluate, getRules, loopStatusOf, segmentStats } from "../targeting/learning";
+import { healthView, type HealthView } from "../health/service";
 
 const CACHE_MS = 60_000;
 const cache = new Map<string, { at: number; data: any }>();
@@ -27,7 +28,8 @@ export interface NeedsYou {
   tone: "warn" | "bad" | "info" | "good";
   title: string;
   body: string;
-  action: { label: string; tab: string; leadsView?: string; campaignId?: string } | null;
+  /** service = scroll to that service in the Services card. */
+  action: { label: string; tab: string; leadsView?: string; campaignId?: string; service?: string } | null;
   count?: number;
 }
 
@@ -36,10 +38,37 @@ export async function dashboard(params: { range?: string | number; campaign?: st
   const campaign = typeof params.campaign === "string" && params.campaign ? params.campaign : "";
   const key = `${range}|${campaign}`;
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
-  const data = await build(range, campaign);
-  cache.set(key, { at: Date.now(), data });
-  return data;
+  let data = hit && Date.now() - hit.at < CACHE_MS ? hit.data : null;
+  if (!data) {
+    data = await build(range, campaign);
+    cache.set(key, { at: Date.now(), data });
+  }
+  return withHealth(data);
+}
+
+/**
+ * Services first: out of credits, a rejected key or an outage stops leads and
+ * sending for every campaign, so it goes above everything else. Merged on every
+ * call (the health view caches 15 s, the rest of the dashboard 60 s), so a
+ * top-up or a new problem shows up straight away.
+ */
+async function withHealth(data: any) {
+  let health: HealthView | null = null;
+  try {
+    health = await healthView();
+  } catch (e: any) {
+    console.error(`[dashboard] service health: ${String(e?.message || e)}`);
+  }
+  if (!health) return { ...data, services: [] };
+  const cards: NeedsYou[] = health.problems.map((p) => ({
+    id: p.id,
+    tone: p.tone,
+    count: p.count,
+    title: p.title,
+    body: p.body,
+    action: { label: "See the service", tab: "dashboard", service: p.service },
+  }));
+  return { ...data, needsYou: [...cards, ...data.needsYou], services: health.services, servicesCheckedAt: health.generatedAt };
 }
 
 async function build(range: number, campaign: string) {
@@ -229,6 +258,17 @@ async function build(range: number, campaign: string) {
 
   /* ----------------------------- needs you ---------------------------- */
   const needs: NeedsYou[] = [];
+  // (Service problems are added in front of these by withHealth.)
+  // No new companies once every enabled segment has run all its searches.
+  for (const c of campaigns.filter((x) => x.status === "active")) {
+    const segs = segRows.filter((s) => String(s.campaign_id) === String(c.id) && Number(s.enabled) === 1);
+    const left = segs.filter((s) => Number(s.exhausted) !== 1);
+    if (segs.length && !left.length) {
+      needs.push({ id: `searches-${c.id}`, tone: "bad", title: `"${c.name}" has run out of searches`, body: "Every segment has run all of its searches, so no new companies are found. Add cities or industries in Targeting, or add segments.", action: { label: "Open Targeting", tab: "targeting" } });
+    } else if (segs.length && left.length === 1 && segs.length > 1) {
+      needs.push({ id: `searches-${c.id}`, tone: "warn", title: `"${c.name}" is running out of searches`, body: `Only "${left[0].name}" still has searches to run. Add cities or industries in Targeting before new companies stop coming in.`, action: { label: "Open Targeting", tab: "targeting" } });
+    }
+  }
   if (funnel.written > 0) needs.push({ id: "review", tone: "warn", count: funnel.written, title: `${funnel.written} email${funnel.written === 1 ? "" : "s"} to review`, body: "Written and waiting for your approval before they're sent.", action: { label: "Review them", tab: "leads", leadsView: "review" } });
   let humans = 0;
   try {

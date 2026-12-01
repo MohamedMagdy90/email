@@ -21,8 +21,10 @@ export interface PushPrefs {
   handoff: boolean;
   interested: boolean;
   drafts: boolean;
+  /** A service the agent depends on stopped working (out of credits, key rejected, down). */
+  services: boolean;
 }
-export const DEFAULT_PREFS: PushPrefs = { handoff: true, interested: true, drafts: true };
+export const DEFAULT_PREFS: PushPrefs = { handoff: true, interested: true, drafts: true, services: true };
 
 const VAPID_SETTING = "push_vapid";
 const PREFS_SETTING = "push_prefs";
@@ -134,6 +136,7 @@ export async function getPrefs(): Promise<PushPrefs> {
     handoff: typeof p.handoff === "boolean" ? p.handoff : DEFAULT_PREFS.handoff,
     interested: typeof p.interested === "boolean" ? p.interested : DEFAULT_PREFS.interested,
     drafts: typeof p.drafts === "boolean" ? p.drafts : DEFAULT_PREFS.drafts,
+    services: typeof p.services === "boolean" ? p.services : DEFAULT_PREFS.services,
   };
 }
 
@@ -143,6 +146,7 @@ export async function savePrefs(body: any): Promise<PushPrefs> {
     handoff: typeof body?.handoff === "boolean" ? body.handoff : cur.handoff,
     interested: typeof body?.interested === "boolean" ? body.interested : cur.interested,
     drafts: typeof body?.drafts === "boolean" ? body.drafts : cur.drafts,
+    services: typeof body?.services === "boolean" ? body.services : cur.services,
   };
   await setSetting(PREFS_SETTING, JSON.stringify(next));
   return next;
@@ -305,7 +309,7 @@ async function deliver(payload: Payload, urgency: "normal" | "high", onlyEndpoin
 
 async function sentRecently(): Promise<number> {
   const since = new Date(Date.now() - BURST_WINDOW_MS).toISOString();
-  return Number((await q(`SELECT CAST(count(*) AS INTEGER) AS n FROM push_log WHERE status IN ('sent','sending') AND kind <> 'test' AND created_at >= ?`, [since]))[0]?.n) || 0;
+  return Number((await q(`SELECT CAST(count(*) AS INTEGER) AS n FROM push_log WHERE status IN ('sent','sending') AND kind NOT IN ('test','service','service_ok') AND created_at >= ?`, [since]))[0]?.n) || 0;
 }
 
 // Alerts start in the background, several at once. Deciding and claiming runs
@@ -450,6 +454,33 @@ export async function flushHeld(): Promise<number> {
   return live.length;
 }
 
+/**
+ * A service the agent depends on stopped (out of credits, key rejected, down
+ * for a while) or works again. The health tracker calls this once per problem;
+ * `key` (problem id + when it started) makes a repeat impossible.
+ */
+export async function alertService(a: { key: string; title: string; body: string; recovered: boolean }): Promise<{ status: string; delivered: number }> {
+  if (!(await getPrefs()).services) return { status: "off", delivered: 0 };
+  const kind = a.recovered ? "service_ok" : "service";
+  const id = uid();
+  const now = nowIso();
+  const title = oneLine(a.title, 90);
+  const body = oneLine(a.body, 230);
+  const claimed = await q(
+    `INSERT INTO push_log (id, message_id, thread_id, kind, title, body, status, devices, delivered, created_at) VALUES (?,?,?,?,?,?,?,0,0,?)
+     ON CONFLICT (message_id, kind) DO NOTHING RETURNING id`,
+    [id, `svc:${a.key}`, null, kind, title, body, "sending", now]
+  );
+  if (!claimed.length) return { status: "already", delivered: 0 };
+  const r = await deliver(
+    { title, body, tag: `service-${a.key.split("|")[0]}`, url: "/?tab=dashboard", threadId: null, kind, at: now },
+    a.recovered ? "normal" : "high"
+  );
+  const status = !r.devices ? "no_device" : r.delivered ? "sent" : "failed";
+  await q(`UPDATE push_log SET status = ?, devices = ?, delivered = ? WHERE id = ?`, [status, r.devices, r.delivered, id]);
+  return { status, delivered: r.delivered };
+}
+
 /** "Send a test" from the alerts dialog: to this device, or to every device. */
 export async function sendTest(endpoint?: string) {
   const one = typeof endpoint === "string" && endpoint ? endpoint : undefined;
@@ -458,7 +489,7 @@ export async function sendTest(endpoint?: string) {
   const r = await deliver(
     {
       title: "Alerts work on this device",
-      body: "Replies handed to you, interested leads and replies waiting for your approval arrive like this.",
+      body: "Replies handed to you, interested leads, replies waiting for your approval and services that stop working arrive like this.",
       tag: "test",
       url: "/?tab=inbox",
       threadId: null,

@@ -256,13 +256,17 @@ export default function MarketForm({
                 ]}
               />
             </Block>
-            <Block label="Shared addresses (info@, sales@)" hint="Used only when no named decision maker can be found.">
+            <Block
+              label="Shared addresses (info@, sales@)"
+              hint="Used only when no named decision maker can be found. Small firms: up to about 50 staff (or size unknown), where the owner usually reads the shared inbox. The mail server must confirm the address first."
+            >
               <Segmented
                 size="sm"
                 value={m.roleAddresses}
                 onChange={(v) => set("roleAddresses", v)}
                 options={[
                   { id: "inherit", label: `Agent setting (${agent.allowRoleAddresses ? "allowed" : "off"})` },
+                  { id: "small", label: "Small firms only" },
                   { id: "allow", label: "Allow" },
                   { id: "never", label: "Never" },
                 ]}

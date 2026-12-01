@@ -50,9 +50,9 @@ const s = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\r/g,
 
 /** Default instructions per angle (also what the old hard-coded writer did). */
 export const ANGLE_INSTRUCTIONS: Record<StepAngle, string> = {
-  observation: "Greet them by first name. Open with ONE specific observation about their company from the research, link it to ONE relevant outcome we give companies like theirs, and end with ONE short question. No links, no attachments.",
+  observation: "Greet them by first name. Open with ONE specific observation about their company from the research, name ONE concrete problem a company like theirs usually has because of it, say in one sentence how we handle that, and end with ONE short question. No feature list, no links, no attachments.",
   outcome: "A new angle: one concrete outcome companies like theirs get from us, in their terms. One short question at the end.",
-  proof: "A new angle: one proof point from the facts (a feature, a regulation we already handle, a customer type we serve). Keep it short; a quick question at the end.",
+  proof: "A new angle: one proof point that fits THIS company (a feature they would use, a rule that applies in their country, a customer in their line of business). Keep it short; a quick question at the end.",
   question: "One short, easy-to-answer question about how they handle this today. Nothing else.",
   close: "A polite close-the-loop: if it isn't a priority, that's fine; ask them to say so and you'll stop writing. No guilt-tripping.",
 };

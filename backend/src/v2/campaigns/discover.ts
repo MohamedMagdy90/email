@@ -14,6 +14,7 @@ import { checkCandidate, type SkipRule } from "../targeting/check";
 import { planFor, planKey, type EffectiveTargeting } from "../targeting/market";
 import { domainBlockReason, domainOf } from "./suppression";
 import { nameFromTitle } from "./web";
+import { noteError, noteOk } from "../health/service";
 import type { CampaignSettings, Row } from "./types";
 
 export interface CandidateCompany {
@@ -141,8 +142,17 @@ export async function searchWithGemini(query: string, country: string): Promise<
     }));
 }
 
+// The free search gives no error when DuckDuckGo blocks the server, just no
+// results. One empty search is normal; three in a row means it's blocked.
+let emptyInARow = 0;
 export async function searchFree(query: string, country: string): Promise<CandidateCompany[]> {
   const r = await searchRaw(query, country, 10);
+  if (r.sites.length || r.profiles.length) {
+    emptyInARow = 0;
+    noteOk("web");
+  } else if (++emptyInARow >= 3) {
+    noteError("web", { status: 0, message: `${emptyInARow} searches in a row came back empty (the last: "${query}"). DuckDuckGo is probably blocking the server for now.`, kind: "down" });
+  }
   return r.sites.map((s) => ({ name: nameFromTitle(s.title || "", s.domain), website: s.url, country, title: s.title || "" }));
 }
 

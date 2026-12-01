@@ -5,7 +5,7 @@
 // A fail returns the rule that failed, so the Leads screen can group skips by
 // rule ("38 outside the target country · 12 too small").
 import { countryFromDomain, countryFromPhone, normalizeCity, normalizeCountry, cityInText } from "../../country";
-import { classifyIndustry, INDUSTRY_BY_ID, isSenior, sizeFromText } from "./taxonomy";
+import { classifyIndustry, INDUSTRY_BY_ID, isSenior, SIZE_BANDS, sizeFromText } from "./taxonomy";
 import { sizeLabel, type EffectiveTargeting } from "./market";
 
 type Row = Record<string, any>;
@@ -114,8 +114,13 @@ export function checkCompany(co: Row, eff: EffectiveTargeting): CheckResult {
   if (!bandOk || !branchesOk) {
     const what = !bandOk ? `about ${f.employees} staff` : `${f.branches} branch${f.branches === 1 ? "" : "es"}`;
     if (eff.sizeMode === "strict") return fail("size", `${what}, the target is ${sizeLabel(eff.sizeBands, eff.minBranches)}`);
-    penalty += 15;
-    notes.push(`Size ${what} is outside ${sizeLabel(eff.sizeBands, eff.minBranches)} (−15)`);
+    // "Prefer": a company one size band away is nearly as good (a 60-person
+    // factory for an 11-50 target); two or more bands away costs more.
+    const at = SIZE_BANDS.indexOf(f.sizeBand as never);
+    const gap = !bandOk && at >= 0 && eff.sizeBands.length ? Math.min(...eff.sizeBands.map((b) => Math.abs(SIZE_BANDS.indexOf(b as never) - at))) : 2;
+    const cost = !bandOk ? (gap <= 1 ? 5 : 15) : 5;
+    penalty += cost;
+    notes.push(`Size ${what} is outside ${sizeLabel(eff.sizeBands, eff.minBranches)} (−${cost})`);
   } else if (!sizeKnown && eff.sizeUnknown === "skip") {
     return fail("size", "its size couldn't be worked out, and unknown sizes are set to be skipped");
   }
@@ -136,6 +141,20 @@ export function checkCompany(co: Row, eff: EffectiveTargeting): CheckResult {
   if (eff.language === "en" && lang === "ar") return fail("language", "the website is Arabic only");
 
   return pass(penalty, notes);
+}
+
+/**
+ * Small enough that a shared address (info@, sales@) reaches the owner: up to
+ * about 50 staff, or a size nobody could work out (a site that names nobody and
+ * a finder with no record usually means a small firm). Known 51+ staff or 5+
+ * branches is not small.
+ */
+export function isSmallCompany(co: Row): boolean {
+  const f = companyFacts(co);
+  if (f.branches != null && f.branches >= 5) return false;
+  if (f.employees != null) return f.employees <= 60;
+  if (f.sizeBand) return f.sizeBand === "1-10" || f.sizeBand === "11-50";
+  return true;
 }
 
 /** Can this person be contacted under the targeting? */

@@ -10,6 +10,8 @@ export interface PushPrefs {
   interested: boolean;
   /** The agent wrote an answer and holds it for your approval. */
   drafts: boolean;
+  /** A service the agent depends on stopped working (out of credits, key rejected, down), and when it's back. */
+  services: boolean;
 }
 export interface PushDevice {
   id: string;
@@ -23,7 +25,7 @@ export interface PushDevice {
   lastErrorAt: string | null;
 }
 export interface PushRecent {
-  kind: "interested" | "handoff" | "draft" | "summary";
+  kind: "interested" | "handoff" | "draft" | "summary" | "service" | "service_ok";
   title: string;
   body: string;
   /** sent | held | grouped | no_device | failed | dropped */

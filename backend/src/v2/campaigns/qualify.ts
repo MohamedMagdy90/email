@@ -20,7 +20,10 @@ export async function verifyProspect(p: Row, policy: SendingPolicy): Promise<Ver
   const why = v.reasons.length ? ` (${v.reasons.slice(0, 2).join("; ")})` : "";
   const base = { result: v, catchAll: v.status === "catch_all" };
   if (v.status === "invalid") return { ...base, verdict: "skip", reason: `${email} doesn't exist${why}` };
-  if (v.status === "risky") return { ...base, verdict: "skip", reason: `${email} is risky to send to${why}` };
+  // A shared address (info@) the mail server confirmed is only "risky" because it's
+  // shared: fine where shared addresses are allowed (e.g. a small firm that names nobody).
+  const confirmedShared = v.status === "risky" && v.checks.role && v.checks.smtp === "deliverable" && policy.allowRoleAddresses;
+  if (v.status === "risky" && !confirmedShared) return { ...base, verdict: "skip", reason: `${email} is risky to send to${why}` };
   if (v.checks.role && p.email_source !== "role" && !policy.allowRoleAddresses) return { ...base, verdict: "skip", reason: `${email} is a shared role address, and role addresses are switched off in the Agent settings` };
   if (v.checks.role && p.email_source === "role" && !policy.allowRoleAddresses) return { ...base, verdict: "skip", reason: "Role addresses are switched off in the Agent settings" };
   if (v.status === "unknown") {
@@ -39,7 +42,8 @@ export async function verifyProspect(p: Row, policy: SendingPolicy): Promise<Ver
   }
   const suppressed = await suppressionReason(email, String(p.campaign_id), String(p.id));
   if (suppressed) return { ...base, verdict: "skip", reason: `Not contacting ${email}: ${suppressed}` };
-  const label = v.status === "valid" ? "verified" : v.status === "catch_all" ? "accepted (the domain accepts every address)" : "accepted (published on the site)";
+  const label =
+    v.status === "valid" ? "verified" : v.status === "catch_all" ? "accepted (the domain accepts every address)" : confirmedShared ? "accepted (a shared address the mail server confirmed)" : "accepted (published on the site)";
   return { ...base, verdict: "ok", reason: `${email} ${label}` };
 }
 
@@ -60,6 +64,13 @@ export async function scoreProspect(p: Row, company: Row, research: ResearchJson
       "Offer:",
       offerText(offer) || "(cloud ERP for SMEs in the Gulf)",
       target,
+      // The first 44 emails went to NAQEL, Bahri, SOHAR Port, Qatar Airways' distributor and a
+      // state petrochemical company, while 60-person factories were rejected as "too big for a startup".
+      "How to judge it:",
+      "- The people who buy a cloud ERP like this from an email are owners and managers of companies with roughly 10-500 staff that run real operations: stock, production, distribution, projects, several branches or entities.",
+      "- The target size is a preference, not a rule: a company one size band bigger or smaller with the same kind of operations is still a plausible fit (60-75). Don't mark a company down just because it isn't a startup.",
+      "- Very large or state-owned groups (1,000+ staff, listed, national champions, government-linked, subsidiaries of multinationals) already run SAP, Oracle or Dynamics and buy through tenders: score them below 45.",
+      "- Missing website signals (a funding round, \"looking for an ERP\") are normal for Gulf companies: don't score on them.",
       `Company: ${company.name || company.domain} (${company.domain}). ${company.description || ""} Industry: ${company.industry || "unknown"}. Size: ${company.size_hint || "unknown"}. Location: ${[company.city, company.country].filter(Boolean).join(", ") || "unknown"}.`,
       research.hooks.length ? `Facts: ${research.hooks.join("; ")}` : "",
       `Contact: ${p.full_name || "role address"}${p.title ? `, ${p.title}` : ""}.`,

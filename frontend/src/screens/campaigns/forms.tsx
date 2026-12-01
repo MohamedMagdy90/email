@@ -78,7 +78,7 @@ export function SettingsForm({ value, onChange, agentMinFit }: { value: Campaign
           <Input type="time" value={value.sendWindow.to} onChange={(e) => set("sendWindow", { ...value.sendWindow, to: e.target.value || "17:00" })} />
         </Field>
         <Field label="Companies researched per day" hint="Keeps AI use in budget.">
-          <Input type="number" min={1} max={500} value={value.researchPerDay} onChange={(e) => set("researchPerDay", num(e.target.value, 1, 500, 60))} />
+          <Input type="number" min={1} max={500} value={value.researchPerDay} onChange={(e) => set("researchPerDay", num(e.target.value, 1, 500, 150))} />
         </Field>
       </div>
       <p className="text-[12px] leading-relaxed text-muted">How many follow-ups, when they go out and what each one says are set in the Sequence. Who to target, the minimum fit score and the domains never to contact are set in Targeting.</p>

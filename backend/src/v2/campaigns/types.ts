@@ -159,7 +159,9 @@ export const DEFAULT_SETTINGS: CampaignSettings = {
   language: "auto",
   sendWindow: { from: "09:00", to: "17:00" },
   excludeDomains: [],
-  researchPerDay: 60,
+  // 60 a day fed the writer about 4 leads a day (6% of companies end up emailable)
+  // against 44 sends a day of capacity.
+  researchPerDay: 150,
   minFitScore: null,
 };
 

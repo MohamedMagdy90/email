@@ -4,6 +4,7 @@ import { req } from "../api";
 import type { AgentEvent } from "./core";
 import { j, put } from "./core";
 import type { CampaignEngine, CampaignKind, CampaignStatus, Funnel } from "./campaigns";
+import type { ServiceView } from "./health";
 
 export type Range = 7 | 30 | 90;
 export type Tone = "warn" | "bad" | "info" | "good";
@@ -13,8 +14,8 @@ export interface NeedsYou {
   tone: Tone;
   title: string;
   body: string;
-  /** tab = a shell tab id; leadsView = a Leads built-in view or a stage */
-  action: { label: string; tab: string; leadsView?: string; campaignId?: string } | null;
+  /** tab = a shell tab id; leadsView = a Leads built-in view or a stage; service = scroll to it in the Services card */
+  action: { label: string; tab: string; leadsView?: string; campaignId?: string; service?: string } | null;
   count?: number;
 }
 
@@ -118,6 +119,8 @@ export interface Dashboard {
   hasData: boolean;
   pause: { active: number; pausedByAll: number };
   monthlyCost: number;
+  /** Every outside service (the Services card reads the shared health store instead). */
+  services?: ServiceView[];
 }
 
 const B = "/api/v2/dashboard";

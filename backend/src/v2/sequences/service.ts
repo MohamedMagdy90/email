@@ -11,7 +11,7 @@ import { SAMPLE_PROSPECT } from "../agent-preview";
 import * as inst from "../instantly";
 import { CampaignError, DEFAULT_SETTINGS, researchJson, sanitizeOffer, sanitizeSettings, type ProspectEmails, type Row } from "../campaigns/types";
 import { writableWithoutAi, writeEmails, WriterRejected } from "../campaigns/writer";
-import { instantlySteps } from "../campaigns/sender";
+import { instantlySteps, signatureFor } from "../campaigns/sender";
 import { ANGLE_INSTRUCTIONS, ANGLES, MAX_STEPS, SequenceInvalid, STARTERS, VARIABLES, sanitizeSequence } from "./model";
 import { saveSequence, sequenceFor, shapeOf, versionsOf } from "./store";
 
@@ -107,7 +107,7 @@ export async function putSequence(campaignId: string, body: any) {
   let instantly: "patched" | "skipped" | "failed" = "skipped";
   if (saved.shapeChanged && c.instantly_campaign_id && (await inst.instantlyConfigured())) {
     try {
-      await inst.patchCampaign(String(c.instantly_campaign_id), { sequences: [{ steps: instantlySteps(saved.sequence.steps) }] });
+      await inst.patchCampaign(String(c.instantly_campaign_id), { sequences: [{ steps: instantlySteps(saved.sequence.steps, await signatureFor(c)) }] });
       instantly = "patched";
     } catch (e: any) {
       instantly = "failed";

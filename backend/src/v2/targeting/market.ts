@@ -32,11 +32,11 @@ export interface TargetMarket {
   language: "any" | "ar" | "en";
   titles: string[];
   excludeTitles: string[];
-  seniority: "any" | "manager";
-  roleAddresses: "inherit" | "allow" | "never";
+    seniority: "any" | "manager";
+  /** "small": only for companies of up to ~50 staff (or unknown size) where nobody is named anywhere. */
+  roleAddresses: "inherit" | "allow" | "small" | "never";
   minFitScore: number | null;
 }
-
 export function defaultMarket(kind: Kind): TargetMarket {
   return {
     countries: [...GULF_COUNTRIES],
@@ -121,7 +121,7 @@ export function sanitizeMarket(raw: any, base: TargetMarket): TargetMarket {
     titles: m.titles !== undefined ? strs(m.titles, 15, 80) : base.titles,
     excludeTitles: m.excludeTitles !== undefined ? strs(m.excludeTitles, 30, 60) : base.excludeTitles,
     seniority: m.seniority === "any" || m.seniority === "manager" ? m.seniority : base.seniority,
-    roleAddresses: ["inherit", "allow", "never"].includes(m.roleAddresses) ? m.roleAddresses : base.roleAddresses,
+    roleAddresses: ["inherit", "allow", "small", "never"].includes(m.roleAddresses) ? m.roleAddresses : base.roleAddresses,
     minFitScore: minFit,
   };
 }
@@ -201,7 +201,7 @@ export interface EffectiveTargeting {
   titles: string[];
   excludeTitles: string[];
   seniority: "any" | "manager";
-  roleAddresses: "inherit" | "allow" | "never";
+  roleAddresses: "inherit" | "allow" | "small" | "never";
   minFitScore: number | null;
   industryIds: string[];
   customIndustries: string[];

@@ -15,6 +15,7 @@
 import { q, getSetting, nowIso } from "../db";
 import { isValidEmail, isRole, hasMx } from "../crawler/validate";
 import { parseJson } from "./events";
+import { n2bCredits, noteError, noteOk, noteUnits } from "./health/service";
 
 export type VerifyStatus = "valid" | "invalid" | "risky" | "catch_all" | "unknown";
 
@@ -110,8 +111,11 @@ async function no2bounceCheck(email: string, key: string): Promise<N2bOutcome> {
       const trackingId = sub.body?.data?.trackingId;
       if (sub.status !== 200 || !trackingId) {
         const msg = String(sub.body?.message || `HTTP ${sub.status}`);
+        // Out of credits, token rejected, server error: the Dashboard shows it at once.
+        noteError("no2bounce", { status: sub.status, message: msg, kind: isKeyError(msg) ? "key" : undefined });
         return { ok: false, error: isKeyError(msg) ? "No2Bounce rejected the API token" : `No2Bounce: ${msg}` };
       }
+      noteUnits("no2bounce", 1); // one credit per address submitted
       entry = { trackingId: String(trackingId), at: Date.now() };
       pending.set(email, entry);
     }
@@ -123,6 +127,7 @@ async function no2bounceCheck(email: string, key: string): Promise<N2bOutcome> {
         const msg = String(got.body?.message || `HTTP ${got.status}`);
         if (isKeyError(msg)) {
           pending.delete(email);
+          noteError("no2bounce", { status: got.status, message: msg, kind: "key" });
           return { ok: false, error: "No2Bounce rejected the API token" };
         }
         continue;
@@ -132,12 +137,14 @@ async function no2bounceCheck(email: string, key: string): Promise<N2bOutcome> {
       const done = String(b?.overallStatus || "").toLowerCase() === "completed";
       if (raw || done) {
         pending.delete(email);
+        noteOk("no2bounce");
         const score = Number(b?.result?.score);
         return { ok: true, verdict: n2bVerdict(raw), raw: raw || "no status", score: Number.isFinite(score) ? score : null };
       }
     }
     return { ok: false, error: "No2Bounce is still checking this address; it is picked up on the next pass" };
   } catch (e: any) {
+    noteError("no2bounce", { status: 0, message: `No2Bounce unreachable (${String(e?.message || e)})`, kind: "down" });
     return { ok: false, error: `No2Bounce unreachable (${String(e?.message || e)})` };
   }
 }
@@ -148,15 +155,27 @@ async function no2bounceCheck(email: string, key: string): Promise<N2bOutcome> {
  * ("invalid or expired") apart from a good one ("not found").
  */
 export async function testNo2Bounce(keyOverride?: string): Promise<{ ok: boolean; error?: string }> {
-  const key = (keyOverride || "").trim() || (await getNo2BounceKey());
+  const saved = await getNo2BounceKey();
+  const key = (keyOverride || "").trim() || saved;
   if (!key) return { ok: false, error: "No API token saved" };
+  // Only the saved token's result says anything about the service in use.
+  const tracked = key === saved;
   try {
     const tok = await n2bFetch(key, "/n2b_validate_token");
-    if (tok.status === 200) return { ok: true };
+    if (tok.status === 200) {
+      // A good token doesn't prove there are credits left: an "out of
+      // credits" problem stays until a check really works (or the numbers say so).
+      if (tracked) noteOk("no2bounce", { probe: true, credits: n2bCredits(tok.body) });
+      return { ok: true };
+    }
     const probe = await n2bFetch(key, `/n2b_validate_email?trackingId=00000000-0000-0000-0000-000000000000`);
     const msg = String(probe.body?.message || tok.body?.message || "");
-    if (probe.status === 401 || isKeyError(msg)) return { ok: false, error: "No2Bounce rejected this token (invalid, expired, or this server's IP is not on the token's allow-list)" };
+    if (probe.status === 401 || isKeyError(msg)) {
+      if (tracked) noteError("no2bounce", { status: probe.status, message: msg || "token rejected", kind: "key" });
+      return { ok: false, error: "No2Bounce rejected this token (invalid, expired, or this server's IP is not on the token's allow-list)" };
+    }
     if (probe.status >= 500) return { ok: false, error: `No2Bounce had a server error: ${msg || probe.status}` };
+    if (tracked) noteOk("no2bounce", { probe: true });
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: `Could not reach No2Bounce (${String(e?.message || e)})` };

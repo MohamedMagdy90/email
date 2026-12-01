@@ -21,6 +21,8 @@ import { withAccess } from "./access";
 import { publicBase } from "./oauth";
 import { testFailed, testSent } from "./placement";
 import { EngineError, isEngineError, type SendResult } from "./types";
+import { getAgentSettings } from "../agent-settings";
+import { cleanCopy, displayFirstName, senderNames, signatureText } from "../campaigns/signature";
 
 type Row = Record<string, any>;
 
@@ -407,11 +409,14 @@ async function processCampaign(row: Row): Promise<"sent" | "wait" | "stop"> {
   const subject = newThread ? String(copy.subject) : `Re: ${stripRe(emails.steps[0].subject)}`;
   const messageId = newMessageId(String(mb.domain || mb.email.split("@")[1]));
   const token = row.unsub_token || randomToken(16);
+  // Signed by the mailbox that sends it; any sign-off the AI wrote is taken off first.
+  const agent = await getAgentSettings();
+  const bodyText = `${cleanCopy(String(copy.body), { names: await senderNames(agent), companyNames: [agent.companyName], first: displayFirstName(p.full_name, p.first_name) })}\n\n${signatureText(fromName(mb) || mb.email, agent, step)}`;
   const mime = buildMime({
     from: { email: mb.email, name: fromName(mb) },
     to: { email: String(p.email), name: p.full_name || null },
     subject,
-    text: copy.body,
+    text: bodyText,
     messageId,
     inReplyTo: refs[refs.length - 1] || null,
     references: refs,
@@ -420,7 +425,7 @@ async function processCampaign(row: Row): Promise<"sent" | "wait" | "stop"> {
   const ok = await lock(row, {
     mailbox_id: mb.id,
     subject,
-    body_text: copy.body,
+    body_text: bodyText,
     message_id: messageId,
     in_reply_to: refs[refs.length - 1] || null,
     references_hdr: refs.join(" ") || null,

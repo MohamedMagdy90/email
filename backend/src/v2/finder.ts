@@ -17,6 +17,7 @@
 // here too (found 90 days, not found 30 days) so a lead retried later costs nothing.
 import { q, getSetting, nowIso } from "../db";
 import { logEvent } from "./events";
+import { noteError, noteOk, noteUnits } from "./health/service";
 
 const BASE = "https://api.anymailfinder.com/v5.1";
 /** Anymail recommends 180 s (it verifies live); a pass shouldn't hang that long on one lead. */
@@ -208,15 +209,23 @@ async function lookup(kind: FinderKind, cacheKey: string, body: Record<string, u
   try {
     r = await call(kind === "person" ? "/find-email/person" : "/find-email/decision-maker", key, body);
   } catch (e: any) {
-    return { status: "unavailable", reason: `couldn't reach Anymail Finder (${String(e?.name === "TimeoutError" ? "timed out" : e?.message || e).slice(0, 120)})` };
+    const why = `couldn't reach Anymail Finder (${String(e?.name === "TimeoutError" ? "timed out" : e?.message || e).slice(0, 120)})`;
+    noteError("anymail", { status: 0, message: why, kind: "down" });
+    return { status: "unavailable", reason: why };
   }
   if (r.status === 402) {
     outOfCreditsUntil = Date.now() + 3600_000;
     await logEvent("contact", "Anymail Finder is out of credits. Top up the account; lookups resume within the hour.", { level: "warn" });
   }
-  if (r.status !== 200) return { status: "unavailable", reason: errorText(r.status, r.data) };
+  if (r.status !== 200) {
+    // 400 = this one request was malformed, not a problem with the service.
+    if (r.status !== 400 && r.status !== 404 && r.status !== 422) noteError("anymail", { status: r.status, message: errorText(r.status, r.data) });
+    return { status: "unavailable", reason: errorText(r.status, r.data) };
+  }
+  noteOk("anymail");
   const d = r.data || {};
   const credits = Math.max(0, Number(d.credits_charged) || 0);
+  if (credits) noteUnits("anymail", credits);
   const email = typeof d.valid_email === "string" && d.valid_email.includes("@") ? d.valid_email.trim().toLowerCase() : null;
   const out: FinderOutcome =
     d.email_status === "valid" && email
@@ -287,13 +296,28 @@ export function categoriesForTitles(titles: string[]): FinderCategory[] {
 
 /** Validate a key with the free account endpoint (no credit used). */
 export async function testAnymail(keyOverride?: string): Promise<{ ok: boolean; error?: string; credits?: number; account?: string }> {
-  const key = (keyOverride || "").trim() || (await getAnymailKey());
+  const saved = await getAnymailKey();
+  const key = (keyOverride || "").trim() || saved;
   if (!key) return { ok: false, error: "No API key saved" };
+  // Only the saved key's result says anything about the service in use.
+  const tracked = key === saved;
   try {
     const r = await call("/account", key);
-    if (r.status !== 200) return { ok: false, error: r.status === 401 ? "Anymail Finder rejected this API key." : errorText(r.status, r.data) };
-    outOfCreditsUntil = 0;
-    return { ok: true, credits: Number(r.data?.credits_left) || 0, account: typeof r.data?.email === "string" ? r.data.email : undefined };
+    if (r.status !== 200) {
+      if (tracked && r.status !== 400) noteError("anymail", { status: r.status, message: errorText(r.status, r.data), kind: r.status === 401 ? "key" : undefined });
+      return { ok: false, error: r.status === 401 ? "Anymail Finder rejected this API key." : errorText(r.status, r.data) };
+    }
+    const left = Number(r.data?.credits_left) || 0;
+    // Back to asking only when the account has credits again.
+    if (left > 0) outOfCreditsUntil = 0;
+    if (tracked) {
+      noteOk("anymail", {
+        probe: true,
+        credits: { left, unit: "credits", label: `${left.toLocaleString()} credit${left === 1 ? "" : "s"} left on the Anymail Finder account`, low: false, checkedAt: nowIso() },
+      });
+      if (left <= 0) noteError("anymail", { status: 402, message: "The Anymail Finder account has 0 credits left.", kind: "credits" });
+    }
+    return { ok: true, credits: left, account: typeof r.data?.email === "string" ? r.data.email : undefined };
   } catch (e: any) {
     return { ok: false, error: `Could not reach Anymail Finder (${String(e?.message || e).slice(0, 120)})` };
   }

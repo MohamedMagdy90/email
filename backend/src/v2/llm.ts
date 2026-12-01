@@ -10,6 +10,10 @@
 // to the next one. Callers never see provider details unless they want to.
 import { q, getSetting, setSetting } from "../db";
 import { sleep, todayUtc } from "./events";
+import { classifyError, noteError, noteOk, type ErrorKind } from "./health/service";
+
+/** A Gemini model pause, in the health tracker's words. */
+const PAUSE_TO_KIND: Record<string, ErrorKind> = { key: "key", plan: "plan", day: "quota", minute: "rate", quota: "rate" };
 
 export type LlmProvider = "gemini" | "groq" | "openrouter";
 
@@ -625,6 +629,9 @@ export async function llm<T = any>(req: LlmRequest): Promise<LlmResult<T>> {
         }
         if (req.search) await clearSearchBlock();
         if (route.provider === "gemini" && pauses[route.model]) await clearGeminiPause(cfg.keys.gemini, route.model);
+        noteOk(req.search ? "gemini_search" : route.provider);
+        // A search answer means the model works for plain prompts too.
+        if (req.search) noteOk("gemini");
         return { text: r.text, data, provider: route.provider, model: route.model, sources: r.sources };
       } catch (e: any) {
         await recordUsage(route.provider, route.model, 0, 0, true);
@@ -638,10 +645,13 @@ export async function llm<T = any>(req: LlmRequest): Promise<LlmResult<T>> {
         // search block above covers that.
         if (route.provider === "gemini" && !req.search) {
           const p = await noteGeminiFailure(cfg.keys.gemini, route.model, e);
+          if (e instanceof ProviderError) noteError("gemini", { status: e.status, message: msg, kind: p ? PAUSE_TO_KIND[p.kind] : undefined });
           if (p) {
             pauses[route.model] = p;
             break;
           }
+        } else if (!req.search && e instanceof ProviderError) {
+          noteError(route.provider, { status: e.status, message: msg });
         }
         // "limit: 0" = not on this plan at all; waiting won't help.
         if (e instanceof ProviderError && e.status === 429 && attempt === 0 && !/limit:\s*0\b/.test(msg)) {
@@ -656,6 +666,9 @@ export async function llm<T = any>(req: LlmRequest): Promise<LlmResult<T>> {
   // Only a provider error blocks search (an unparseable answer is not a refusal).
   if (req.search && cfg.keys.gemini && statuses.length) {
     const b = await blockSearch(cfg.keys.gemini, errors, statuses);
+    const last = statuses[statuses.length - 1];
+    const k = classifyError(last, b.error);
+    noteError("gemini_search", { status: last, message: b.error, kind: b.kind === "key" ? (k === "key" || k === "credits" ? k : "plan") : "rate" });
     throw new LlmUnavailable(`Gemini couldn't search the web: ${b.error}`, statuses);
   }
   // Every route was a paused Gemini model (or the rest failed too): say so.
@@ -707,6 +720,8 @@ export async function testProvider(
   const cfg = await getLlmConfig();
   const key = (keyOverride || "").trim() || cfg.keys[provider];
   if (!key) return { ok: false, error: "No key saved" };
+  // Health: only the saved key's result says anything about the service in use.
+  const tracked = key === cfg.keys[provider];
   const t0 = Date.now();
   // Room for a reasoning model's short think + the answer; 50 tokens was not
   // enough for gpt-oss and failed a perfectly good Groq key.
@@ -723,19 +738,22 @@ export async function testProvider(
     await recordUsage(provider, model, r.inTok, r.outTok);
   } catch (e: any) {
     // Testing the saved key: remember a quota failure like any other call would.
-    if (provider === "gemini" && !keyOverride) await noteGeminiFailure(key, model, e);
+    let p: ModelPause | null = null;
+    if (provider === "gemini" && !keyOverride) p = await noteGeminiFailure(key, model, e);
+    if (tracked && e instanceof ProviderError) noteError(provider, { status: e.status, message: String(e.message), kind: p ? PAUSE_TO_KIND[p.kind] : undefined });
     return { ok: false, error: String(e?.message || e) };
   }
   const ms = Date.now() - t0;
+  if (tracked) noteOk(provider);
   if (provider !== "gemini") return { ok: true, model, ms };
   // The key answered: lift a pause on this model (a NEW key starts without one anyway).
   await clearGeminiPause(key, model);
   // A key can pass the plain prompt and still be refused web search (free
   // tier), so check search on its own. Uses one search request.
-  return { ok: true, model, ms, search: await testGeminiSearch(key, cfg.models.gemini) };
+  return { ok: true, model, ms, search: await testGeminiSearch(key, cfg.models.gemini, tracked) };
 }
 
-async function testGeminiSearch(key: string, model: string): Promise<{ ok: boolean; model: string; error?: string }> {
+async function testGeminiSearch(key: string, model: string, tracked = true): Promise<{ ok: boolean; model: string; error?: string }> {
   const req: LlmRequest = {
     prompt: 'Use Google Search: what is the official website of Saudi Aramco? Reply with the JSON {"website": string}',
     search: true,
@@ -748,11 +766,16 @@ async function testGeminiSearch(key: string, model: string): Promise<{ ok: boole
     await recordUsage("gemini", model, r.inTok, r.outTok);
     await clearSearchBlock();
     await clearGeminiPause(key, model);
+    if (tracked) noteOk("gemini_search");
     return { ok: true, model };
   } catch (e: any) {
     await recordUsage("gemini", model, 0, 0, true);
     const status = e instanceof ProviderError ? e.status : 0;
     const b = await blockSearch(key, [String(e?.message || e)], [status]);
+    if (tracked) {
+      const k = classifyError(status, b.error);
+      noteError("gemini_search", { status, message: b.error, kind: b.kind === "key" ? (k === "key" || k === "credits" ? k : "plan") : "rate" });
+    }
     return { ok: false, model, error: b.kind === "key" ? `Web search refused: ${b.error}` : `Web search didn't answer just now: ${b.error}` };
   }
 }

@@ -13,6 +13,7 @@ import Mailboxes from "./screens/Mailboxes";
 import Agent from "./screens/Agent";
 import AccountDialog from "./screens/Account";
 import { AlertsButton } from "./screens/Alerts";
+import { ServiceProblemBar } from "./screens/shared/Services";
 import { req } from "./lib/api";
 import { registerWorker, resyncPush, setIconBadge } from "./lib/v2/push";
 
@@ -269,6 +270,9 @@ export default function App() {
             );
           })}
         </nav>
+
+        {/* A service that stops leads or sending (out of credits, key rejected, down), on every tab. */}
+        <ServiceProblemBar hidden={tab === "dashboard"} />
 
         <HeadSlot.Provider value={headEl}>
           <main>

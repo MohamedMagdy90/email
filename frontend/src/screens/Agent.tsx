@@ -23,6 +23,7 @@ import {
 } from "../lib/v2/agent";
 import { mailboxesApi } from "../lib/v2/mailboxes";
 import { OwnMailboxesCard, TestInboxesCard, useEngineStatus } from "./engine/Connections";
+import { ServiceStatusLine, refreshServiceHealth } from "./shared/Services";
 
 /* -------------------------------- vocabulary -------------------------------- */
 
@@ -666,6 +667,8 @@ function KeyRow({
       setResult(detail ? { ok: true, text: detail } : null);
       toast(`${service ?? (name === "API key" ? "Instantly" : name)} ${configured ? "key replaced" : "connected"}.`, "success");
       afterSave?.();
+      // A new key starts with a clean record; its first check is under way.
+      setTimeout(() => refreshServiceHealth(), 2500);
     } catch (e: any) {
       setResult({ ok: false, text: e.message });
     } finally {
@@ -679,6 +682,8 @@ function KeyRow({
     try {
       const t = await agentApi.test(target);
       setResult(t.ok ? { ok: true, text: describeOk(target, t) } : { ok: false, text: t.error || "The test failed." });
+      // The test is recorded as the service's health: the Dashboard and this card follow.
+      refreshServiceHealth();
       // The Gemini test also re-checks web search: refresh the card's search notice.
       if (target === "gemini") onChange(await v2.integrations());
     } catch (e: any) {
@@ -747,6 +752,8 @@ function KeyRow({
           {connectedInfo && <span>{connectedInfo}</span>}
         </div>
       )}
+      {/* Is it working right now: credits left, or the last error word for word. */}
+      {configured && !editing && <ServiceStatusLine id={target} />}
       {confirmRemove && removeWarning && <p className="mt-2 text-[12px] text-bad">{removeWarning}</p>}
 
       {showForm && (

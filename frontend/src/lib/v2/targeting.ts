@@ -30,7 +30,8 @@ export interface TargetMarket {
   titles: string[];
   excludeTitles: string[];
   seniority: "any" | "manager";
-  roleAddresses: "inherit" | "allow" | "never";
+  /** "small": only for small firms (up to ~50 staff, or size unknown) that name nobody. */
+  roleAddresses: "inherit" | "allow" | "small" | "never";
   /** null = the agent's sending rule */
   minFitScore: number | null;
 }
