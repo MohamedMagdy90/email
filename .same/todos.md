@@ -1,4 +1,16 @@
-# Service health + credit spend + review fixes (2026-12-01) — BUILT, TESTED, NOT PUSHED (USER to confirm)
+# Service health + credit spend + review fixes (2026-12-01) — PUSHED a3fdd76 + e0bae30, RAILWAY DID NOT DEPLOY
+PUSHED a3fdd76 13:10:51Z (fast-forward from f18fb68, 38 files; the 4 Same-preview frontend files left out; staged tree
+built + booted in /tmp/stage: both tsc, vite build, 10 modules, /api/v2/health 401/200, byte-identical to the commit).
+Railway posted NO status / deployment for it (both services) in 10 min; Railway + GitHub status pages all green.
+e0bae30 (notes only, 13:21Z) pushed to re-send the push: still nothing at 13:26Z. Live = f18fb68 (bundle
+index-MRy6tRyO.js), API healthy. Our gh token has no admin scope (can't see hooks / app installs); no Railway CLI/token.
+- [ ] USER: Railway -> magnificent-rejoicing -> `email` + `easygoing-kindness` -> Deployments: does e0bae30 show?
+      If not: Settings -> Source = MohamedMagdy90/email, branch main, auto-deploy on (reconnect GitHub if asked),
+      then deploy the latest commit.
+- [ ] After it deploys: statuses + live bundle has "Spending credits now"; Dashboard -> Services -> Check now.
+- 2026-12-02 06:41Z: still live = f18fb68 (bundle index-MRy6tRyO.js, signed-in /api/v2/health 404, /api/v2/push 200).
+  Container restarted again (.git re-cloned; working tree = e0bae30, nothing reverted). Retried with a third push
+  (this notes update). backend/railway.json has no watchPatterns, so nothing in the repo makes Railway skip a push.
 Env: snapshot restore again -> DB parked in `.same/corrupt-db-backup-27/`, .git re-cloned (origin main = f18fb68),
 backend deps reinstalled, API `setsid nohup bun --watch src/index.ts` (log /tmp/api.log), web `bun run dev` (/tmp/web.log).
 - [x] `v2/health/` (service + module): every outside service, recorded by the real calls (llm, instantly, verify, finder,
